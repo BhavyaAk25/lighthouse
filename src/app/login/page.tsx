@@ -13,9 +13,9 @@ export default async function LoginPage() {
     <div className="grid min-h-screen lg:h-screen lg:grid-cols-[1.1fr_1fr]">
       <section className="night relative hidden overflow-hidden lg:block">
         <Harbor />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#06111f]/85 via-[#06111f]/35 to-transparent" />
+        <div className="story-fade pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#06111f]/85 via-[#06111f]/35 to-transparent" />
         {/* text sits over the sky; the scene keeps receiving clicks everywhere else */}
-        <div className="pointer-events-none relative z-10 flex h-full flex-col justify-between p-14">
+        <div className="story-fade pointer-events-none relative z-10 flex h-full flex-col justify-between p-14">
           <div className="pointer-events-auto w-fit">
             <Wordmark light />
           </div>

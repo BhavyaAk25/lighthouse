@@ -1,6 +1,6 @@
 "use client";
 
-import { Volume2, VolumeX } from "lucide-react";
+import { Lightbulb, Play, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
@@ -8,11 +8,21 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { HarborAudio } from "@/lib/harbor-audio";
+import { T as STORY, Wreck } from "./shipwreck";
 
 /**
  * Night harbor: a 3D lighthouse on a rock, a moonlit swell and three sailboats.
  * Click the lighthouse: the lamp ignites and two beams sweep across the sky and the water.
+ * "Without Lighthouse" plays the opening story: the lighthouse sinks, a liner strikes an iceberg and goes down,
+ * then "Turn the light back on" raises the lighthouse again. No on-screen text: the presenter narrates.
  */
+
+type StoryMode = "idle" | "wreck" | "end" | "restore";
+const RESTORE_END = 5.5;
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 
 // ---------------------------------------------------------------- shared wave model (JS + GLSL must match)
 const WAVES = [
@@ -514,6 +524,8 @@ export default function LighthouseScene({ className }: { className?: string }) {
   const toggleRef = useRef<() => void>(() => {});
   const [muted, setMuted] = useState(soundOff);
   const [heard, setHeard] = useState(false);
+  const [story, setStory] = useState<{ mode: StoryMode; cap: number }>({ mode: "idle", cap: -1 });
+  const storyCtl = useRef({ start: () => {}, restore: () => {} });
 
   useEffect(() => {
     const el = host.current;
@@ -533,6 +545,8 @@ export default function LighthouseScene({ className }: { className?: string }) {
     el.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    const fog = new THREE.FogExp2(C.fog, 0); // thickens only during the story
+    scene.fog = fog;
     const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 900);
 
     // world
@@ -545,7 +559,8 @@ export default function LighthouseScene({ className }: { className?: string }) {
     const ocean = buildOcean(moonDir);
     scene.add(ocean.mesh);
 
-    scene.add(new THREE.HemisphereLight(new THREE.Color("#4a6489"), new THREE.Color("#07131f"), 0.8));
+    const hemi = new THREE.HemisphereLight(new THREE.Color("#4a6489"), new THREE.Color("#07131f"), 0.8);
+    scene.add(hemi);
     const moonLight = new THREE.DirectionalLight(new THREE.Color("#c9d6ea"), 0.9);
     moonLight.position.copy(moonDir).multiplyScalar(100);
     scene.add(moonLight);
@@ -594,6 +609,23 @@ export default function LighthouseScene({ className }: { className?: string }) {
       scene.add(b.g);
     }
 
+    // the story: a liner, an iceberg and the people on board
+    const wreck = new Wreck(waveHeight);
+    scene.add(wreck.group);
+    const lampHome = lampWorld.clone();
+    const sv = { mode: "idle" as StoryMode, s: 0, r: 0, t0: 0, cap: -1, sink: 0, fogK: 0, camK: 0, from: { sink: 0, fogK: 0, camK: 0 }, cues: new Set<string>(), lastSplash: 0, fullscreen: false };
+    const publish = (mode: StoryMode, cap: number) => {
+      if (mode === sv.mode && cap === sv.cap) return;
+      sv.mode = mode;
+      sv.cap = cap;
+      setStory({ mode, cap });
+    };
+    const cue = (key: string, when: boolean, fn: () => void) => {
+      if (!when || sv.cues.has(key)) return;
+      sv.cues.add(key);
+      fn();
+    };
+
     // post
     const composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
@@ -603,6 +635,7 @@ export default function LighthouseScene({ className }: { className?: string }) {
 
     // sizing + framing (keep the lighthouse right, boats lower-left)
     const look = new THREE.Vector3();
+    const lookAt = new THREE.Vector3();
     const camBase = new THREE.Vector3();
     const resize = () => {
       const w = el.clientWidth || 1;
@@ -652,7 +685,36 @@ export default function LighthouseScene({ className }: { className?: string }) {
     const onDown = (e: PointerEvent) => {
       audio.start(); // surf begins on the first click (browsers require a gesture)
       setHeard(true);
-      if (hitLighthouse(e.clientX, e.clientY)) toggle();
+      if (sv.mode === "idle" && hitLighthouse(e.clientX, e.clientY)) toggle();
+    };
+    toggleRef.current = () => {
+      if (sv.mode === "idle") toggle();
+    };
+    storyCtl.current.start = () => {
+      if (sv.mode !== "idle") return;
+      audio.start();
+      setHeard(true);
+      wreck.reset();
+      sv.s = 0;
+      sv.t0 = performance.now();
+      sv.cues.clear();
+      document.documentElement.dataset.story = "1";
+      const panel = el.closest("section");
+      if (panel?.requestFullscreen && !document.fullscreenElement) {
+        panel
+          .requestFullscreen()
+          .then(() => (sv.fullscreen = true))
+          .catch(() => {});
+      }
+      publish("wreck", -1);
+    };
+    storyCtl.current.restore = () => {
+      if (sv.mode !== "wreck" && sv.mode !== "end") return;
+      sv.r = 0;
+      sv.t0 = performance.now();
+      sv.cues.clear();
+      sv.from = { sink: sv.sink, fogK: sv.fogK, camK: sv.camK };
+      publish("restore", -1);
     };
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerdown", onDown);
@@ -671,8 +733,87 @@ export default function LighthouseScene({ className }: { className?: string }) {
         clock.getDelta();
         return;
       }
-      const dt = Math.min(clock.getDelta(), 0.05);
+      const raw = clock.getDelta();
+      const dt = Math.min(raw, 0.05);
+      const sdt = Math.min(raw, 0.25);
+      const now = performance.now();
       t += dt * (reduce ? 0.35 : 1);
+
+      // ---- story clock
+      if (sv.mode === "wreck" || sv.mode === "end") {
+        sv.s = (now - sv.t0) / 1000; // wall clock: always 15 s, however fast the machine draws
+        const s = sv.s;
+        // the light shines first, so taking it away means something
+        cue("lampOn", s >= 0.2, () => {
+          if (!state.on) {
+            state.on = true;
+            state.target = 1;
+            state.ignite = 0;
+            audio.lamp(true);
+          }
+        });
+        cue("lampOff", s >= STORY.lightOut, () => {
+          if (state.on) {
+            state.on = false;
+            state.target = 0;
+            audio.lamp(false);
+          }
+        });
+        cue("rumble", s >= STORY.sinkStart, () => audio.rumble(3));
+        cue("horn1", s >= 3.2, () => audio.horn(1.8));
+        cue("horn2", s >= 5.7, () => audio.horn(0.8));
+        cue("groan", s >= STORY.impact + 1.2, () => audio.groan(2.8));
+        sv.sink = smoothstep(STORY.sinkStart, STORY.sinkEnd, s);
+        sv.fogK = smoothstep(1.5, 4, s);
+        sv.camK = smoothstep(1.5, 4.5, s);
+        if (sv.sink > 0.02 && sv.sink < 0.97) wreck.churn(LH_POS, 1.4);
+        publish(s >= STORY.title ? "end" : "wreck", s >= STORY.title ? 99 : -1);
+      } else if (sv.mode === "restore") {
+        sv.r = (now - sv.t0) / 1000;
+        const r = sv.r;
+        const k = smoothstep(0, 2.4, r);
+        sv.sink = sv.from.sink * (1 - k);
+        sv.fogK = sv.from.fogK * (1 - smoothstep(0, 2.8, r));
+        sv.camK = sv.from.camK * (1 - smoothstep(0.4, 3.2, r));
+        if (sv.sink > 0.03) wreck.churn(LH_POS, 1.2);
+        cue("rise", r >= 0.05, () => audio.rumble(2.6));
+        cue("relight", r >= 2.45, () => {
+          state.on = true;
+          state.target = 1;
+          state.ignite = 0;
+          audio.lamp(true);
+        });
+        publish("restore", -1);
+        if (r >= RESTORE_END) {
+          wreck.clear();
+          delete document.documentElement.dataset.story;
+          if (sv.fullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+          sv.fullscreen = false;
+          publish("idle", -1);
+        }
+      }
+      if (sv.mode !== "idle") {
+        const events = wreck.update(sv.s, sdt, t, sv.mode === "restore" ? sv.r : null);
+        if (events.includes("impact")) audio.impact();
+        if (events.includes("break")) audio.crack();
+        if (events.includes("stern")) audio.groan(4.5);
+        if (events.includes("splash") && t - sv.lastSplash > 0.22) {
+          sv.lastSplash = t;
+          audio.splash(0.1 + Math.random() * 0.08);
+        }
+      }
+      // the lighthouse goes down into the sea (and comes back up)
+      const sinkY = -13.5 * Math.pow(sv.sink, 1.5);
+      const quake = sv.sink > 0.01 && sv.sink < 0.99 ? 0.03 : 0;
+      lh.group.position.set(LH_POS.x + (Math.random() - 0.5) * quake, sinkY, LH_POS.z + (Math.random() - 0.5) * quake);
+      lh.group.rotation.z = 0.12 * sv.sink;
+      lampWorld.set(lampHome.x, lampHome.y + sinkY, lampHome.z);
+      const lhVis = 1 - smoothstep(0.15, 0.6, sv.sink);
+      fog.density = 0.026 * sv.fogK;
+      hemi.intensity = 0.8 * (1 - 0.4 * sv.fogK);
+      moonLight.intensity = 0.9 * (1 - 0.45 * sv.fogK);
+      fill.intensity = 0.55 * (1 - 0.45 * sv.fogK);
+      for (const b of boats) b.g.visible = sv.fogK < 0.8;
 
       // light state: ignite with a short double flash, then settle
       state.value += (state.target - state.value) * (1 - Math.exp(-dt * (state.on ? 2.2 : 3.5)));
@@ -685,11 +826,14 @@ export default function LighthouseScene({ className }: { className?: string }) {
 
       lh.lampMat.color.copy(C.warm).multiplyScalar(0.3 + 5.0 * on01);
       for (const gm of lh.glow) (gm.mat as THREE.MeshStandardMaterial).emissiveIntensity = gm.base + (gm.full - gm.base) * on01;
-      lampLight.intensity = 26 * on01;
+      lampLight.intensity = 26 * on01 * lhVis;
+      lampLight.position.copy(lampWorld);
+      halo.position.copy(lampWorld);
+      beams.pivot.position.copy(lampWorld);
       const toCamAng = Math.atan2(camera.position.z - lampWorld.z, camera.position.x - lampWorld.x);
       const face = Math.max(Math.cos(state.angle - toCamAng), Math.cos(state.angle + Math.PI - toCamAng));
       const flare = Math.pow(Math.max(face, 0), 24) * on01;
-      halo.material.opacity = Math.min(1, 0.18 + 0.7 * on01 + 0.3 * flare);
+      halo.material.opacity = Math.min(1, 0.18 + 0.7 * on01 + 0.3 * flare) * lhVis;
       halo.scale.setScalar(2.0 + 3.6 * on01 + 7 * flare);
       beams.pivot.rotation.y = -state.angle;
       for (const m of beams.mats) {
@@ -703,7 +847,8 @@ export default function LighthouseScene({ className }: { className?: string }) {
 
       ocean.uniforms.uTime.value = t;
       ocean.uniforms.uOn.value = on01;
-      ocean.uniforms.uLamp.value = lampLevel;
+      ocean.uniforms.uLamp.value = lampLevel * lhVis;
+      ocean.uniforms.uLampPos.value.copy(lampWorld);
       ocean.uniforms.uBeam.value = state.angle; // world xz angle of the beam
       (sky.material as THREE.ShaderMaterial).uniforms.uOn.value = on01;
       (stars.material as THREE.ShaderMaterial).uniforms.uTime.value = t;
@@ -725,8 +870,15 @@ export default function LighthouseScene({ className }: { className?: string }) {
       }
 
       // gentle parallax
-      camera.position.set(camBase.x + pointer.x * 0.9, camBase.y - pointer.y * 0.35 + Math.sin(t * 0.4) * 0.05, camBase.z);
-      camera.lookAt(look);
+      const ck = sv.camK;
+      const shake = wreck.shake + (sv.sink > 0.01 && sv.sink < 0.99 ? 0.07 : 0);
+      camera.position.set(
+        camBase.x + pointer.x * 0.9 * (1 - ck) - 0.6 * ck + (Math.random() - 0.5) * shake,
+        camBase.y - pointer.y * 0.35 * (1 - ck) + Math.sin(t * 0.4) * 0.05 - 0.6 * ck + (Math.random() - 0.5) * shake,
+        camBase.z - 2.5 * ck,
+      );
+      lookAt.set(look.x - 0.8 * ck, look.y - 3.2 * ck, look.z + 2.5 * ck);
+      camera.lookAt(lookAt);
 
       composer.render();
     };
@@ -735,6 +887,7 @@ export default function LighthouseScene({ className }: { className?: string }) {
 
     return () => {
       cancelAnimationFrame(raf);
+      delete document.documentElement.dataset.story;
       audio.dispose();
       ro.disconnect();
       io.disconnect();
@@ -770,28 +923,74 @@ export default function LighthouseScene({ className }: { className?: string }) {
         }}
         className={`absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-[#D9B97A]/60 transition-opacity duration-[1400ms] ${ready ? "opacity-100" : "opacity-0"}`}
       />
-      <button
-        type="button"
-        onClick={() => {
-          const a = audioRef.current;
-          if (!a) return;
-          const next = !muted;
-          if (!next) a.start();
-          a.setMuted(next);
-          setMuted(next);
-          setHeard(true);
-          try {
-            localStorage.setItem("lh_sound", next ? "off" : "on");
-          } catch {
-            /* ignore */
-          }
-        }}
-        aria-label={muted ? "Turn sound on" : "Turn sound off"}
-        className="absolute right-6 bottom-6 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#D9B97A]/30 bg-[#0E2238]/60 px-3 py-1.5 text-[12px] text-[#C9CFD8] backdrop-blur-sm transition hover:border-[#D9B97A]/70 hover:text-[#F4F1EA]"
-      >
-        {muted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
-        {muted ? "Sound off" : heard ? "Sound on" : "Click for sound"}
-      </button>
+      <StoryOverlay story={story} onRestore={() => storyCtl.current.restore()} />
+      <div className="absolute right-6 bottom-6 z-40 flex items-center gap-2">
+        {story.mode === "idle" && (
+          <button
+            type="button"
+            onClick={() => storyCtl.current.start()}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#D9B97A]/40 bg-[#0E2238]/60 px-3 py-1.5 text-[12px] text-[#E9DDC2] backdrop-blur-sm transition hover:border-[#D9B97A] hover:text-[#F4F1EA]"
+          >
+            <Play className="size-3.5" />
+            Without Lighthouse
+          </button>
+        )}
+        {story.mode === "wreck" && (
+          <button
+            type="button"
+            onClick={() => storyCtl.current.restore()}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/40 px-3 py-1.5 text-[12px] text-[#C9CFD8] backdrop-blur-sm transition hover:text-[#F4F1EA]"
+          >
+            <SkipForward className="size-3.5" />
+            Skip
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            const a = audioRef.current;
+            if (!a) return;
+            const next = !muted;
+            if (!next) a.start();
+            a.setMuted(next);
+            setMuted(next);
+            setHeard(true);
+            try {
+              localStorage.setItem("lh_sound", next ? "off" : "on");
+            } catch {
+              /* ignore */
+            }
+          }}
+          aria-label={muted ? "Turn sound on" : "Turn sound off"}
+          className="inline-flex items-center gap-1.5 rounded-full border border-[#D9B97A]/30 bg-[#0E2238]/60 px-3 py-1.5 text-[12px] text-[#C9CFD8] backdrop-blur-sm transition hover:border-[#D9B97A]/70 hover:text-[#F4F1EA]"
+        >
+          {muted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+          {muted ? "Sound off" : heard ? "Sound on" : "Click for sound"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Letterbox bars and the "Turn the light back on" button. No text on screen: the presenter narrates. */
+function StoryOverlay({ story, onRestore }: { story: { mode: StoryMode; cap: number }; onRestore: () => void }) {
+  const active = story.mode !== "idle";
+  return (
+    <div className={`pointer-events-none absolute inset-0 z-30 transition-opacity duration-700 ${active ? "opacity-100" : "opacity-0"}`}>
+      <div className={`absolute inset-x-0 top-0 bg-black transition-[height] duration-[1200ms] ease-out ${active ? "h-[9%]" : "h-0"}`} />
+      <div className={`absolute inset-x-0 bottom-0 bg-black transition-[height] duration-[1200ms] ease-out ${active ? "h-[9%]" : "h-0"}`} />
+      {story.cap === 99 && (
+        <div className="story-caption absolute inset-x-0 bottom-[16%] flex justify-center">
+          <button
+            type="button"
+            onClick={onRestore}
+            className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-[#D9B97A] px-6 py-3 text-[15px] font-semibold text-[#0E2238] shadow-[0_0_40px_rgba(217,185,122,0.35)] transition hover:bg-[#E7CC94] focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:outline-none"
+          >
+            <Lightbulb className="size-4" />
+            Turn the light back on
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -212,6 +212,198 @@ export class HarborAudio {
     }
   }
 
+  // ------------------------------------------------------------ the "Without Lighthouse" story
+  private env(g: GainNode, t: number, attack: number, hold: number, release: number, peak: number) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + attack);
+    g.gain.setValueAtTime(peak, t + attack + hold);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + hold + release);
+  }
+
+  private noiseThrough(type: BiquadFilterType, freq: number, q: number, t: number, dur: number) {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = ctx.createGain();
+    src.connect(f).connect(g).connect(this.master!);
+    src.start(t, Math.random() * 2);
+    src.stop(t + dur + 0.1);
+    return { f, g };
+  }
+
+  /** Stone grinding down into the sea. */
+  rumble(seconds = 4.5) {
+    this.start();
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime + 0.02;
+    const { g } = this.noiseThrough("lowpass", 150, 0.7, t, seconds);
+    this.env(g, t, 0.6, seconds - 1.8, 1.2, 0.85);
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(42, t);
+    o.frequency.linearRampToValueAtTime(30, t + seconds);
+    const og = ctx.createGain();
+    this.env(og, t, 0.8, seconds - 2, 1.2, 0.4);
+    o.connect(og).connect(this.master);
+    o.start(t);
+    o.stop(t + seconds + 0.1);
+  }
+
+  /** A liner's steam whistle: a clean, steady chord heard across open water. */
+  horn(seconds = 2.8) {
+    this.start();
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime + 0.02;
+    const end = t + seconds + 1.6;
+    // Distance: a soft echo off the water, darker on every repeat.
+    const out = ctx.createGain();
+    out.gain.value = 1;
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = 0.34;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.32;
+    const damp = ctx.createBiquadFilter();
+    damp.type = "lowpass";
+    damp.frequency.value = 900;
+    out.connect(this.master);
+    out.connect(delay).connect(damp).connect(fb).connect(delay);
+    damp.connect(this.master);
+    const g = ctx.createGain();
+    this.env(g, t, 0.45, seconds, 1.1, 0.11);
+    const tone = ctx.createBiquadFilter();
+    tone.type = "lowpass";
+    tone.frequency.value = 1400;
+    tone.Q.value = 0.5;
+    tone.connect(g).connect(out);
+    // Three steady voices (A minor-ish chord). Sines plus a few soft
+    // harmonics: no buzz, no wobble, so it reads as a whistle, not a rasp.
+    const voices: [number, number][] = [
+      [220, 1],
+      [261.6, 0.8],
+      [329.6, 0.6],
+    ];
+    const real = new Float32Array([0, 1, 0.42, 0.22, 0.1, 0.05]);
+    const wave = ctx.createPeriodicWave(real, new Float32Array(real.length));
+    for (const [f, level] of voices) {
+      const o = ctx.createOscillator();
+      o.setPeriodicWave(wave);
+      // Steam whistles scoop up into pitch as the valve opens.
+      o.frequency.setValueAtTime(f * 0.94, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 0.35);
+      const vg = ctx.createGain();
+      vg.gain.value = level;
+      o.connect(vg).connect(tone);
+      o.start(t);
+      o.stop(end);
+    }
+    // A thin hiss of steam on top.
+    const { g: steam } = this.noiseThrough("bandpass", 1800, 1.4, t, seconds + 1.2);
+    this.env(steam, t, 0.25, seconds, 0.9, 0.025);
+  }
+
+  /** Steel meeting ice: a heavy thump, a long tearing scrape and cracking ice. */
+  impact() {
+    this.start();
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime + 0.01;
+    const thump = ctx.createOscillator();
+    thump.frequency.setValueAtTime(75, t);
+    thump.frequency.exponentialRampToValueAtTime(26, t + 0.9);
+    const tg = ctx.createGain();
+    this.env(tg, t, 0.01, 0.05, 1.4, 1.0);
+    thump.connect(tg).connect(this.master);
+    thump.start(t);
+    thump.stop(t + 1.6);
+    const { f: cf, g: cg } = this.noiseThrough("bandpass", 520, 0.9, t, 2.6);
+    cf.frequency.setValueAtTime(900, t);
+    cf.frequency.exponentialRampToValueAtTime(260, t + 2.4);
+    this.env(cg, t, 0.02, 0.4, 2.0, 0.9);
+    const scr = ctx.createOscillator();
+    scr.type = "sawtooth";
+    scr.frequency.setValueAtTime(430, t + 0.1);
+    scr.frequency.exponentialRampToValueAtTime(150, t + 2.2);
+    const sb = ctx.createBiquadFilter();
+    sb.type = "bandpass";
+    sb.frequency.value = 820;
+    sb.Q.value = 5;
+    const sg = ctx.createGain();
+    this.env(sg, t + 0.1, 0.15, 1.0, 1.1, 0.12);
+    scr.connect(sb).connect(sg).connect(this.master);
+    scr.start(t + 0.1);
+    scr.stop(t + 2.6);
+    for (let i = 0; i < 12; i++) this.tick(t + 0.2 + Math.random() * 1.6, 2400 + Math.random() * 2000, 0.25);
+  }
+
+  /** The hull groaning as the ship lists: a deep pure tone and creaking steel. */
+  groan(seconds = 3.5) {
+    this.start();
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime + 0.02;
+    // Two close sines beat slowly against each other: a deep, even moan.
+    for (const [f0, f1] of [
+      [58, 49],
+      [59.3, 50.1],
+    ]) {
+      const o = ctx.createOscillator();
+      o.type = "sine";
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.linearRampToValueAtTime(f1, t + seconds);
+      const g = ctx.createGain();
+      this.env(g, t, 0.9, seconds - 1.7, 0.8, 0.22);
+      o.connect(g).connect(this.master);
+      o.start(t);
+      o.stop(t + seconds + 0.1);
+    }
+    // Steel under strain: narrow, slowly sliding resonances.
+    for (let i = 0; i < 2; i++) {
+      const at = t + 0.3 + i * (seconds * 0.4);
+      const len = 1.1 + Math.random() * 0.5;
+      const { f, g } = this.noiseThrough("bandpass", 520, 18, at, len);
+      const start = 640 - i * 120;
+      f.frequency.setValueAtTime(start, at);
+      f.frequency.exponentialRampToValueAtTime(start * 0.72, at + len);
+      this.env(g, at, 0.25, len - 0.6, 0.35, 0.5);
+    }
+  }
+
+  /** The hull snapping in two. */
+  crack() {
+    this.start();
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime + 0.01;
+    const { g } = this.noiseThrough("highpass", 700, 0.6, t, 0.6);
+    this.env(g, t, 0.005, 0.03, 0.45, 0.8);
+    const { g: low } = this.noiseThrough("lowpass", 220, 0.7, t, 2.2);
+    this.env(low, t, 0.05, 0.4, 1.6, 0.7);
+    this.groan(3);
+  }
+
+  /** Something falling into the water. */
+  splash(level = 0.18) {
+    this.start();
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime + Math.random() * 0.08;
+    const { f, g } = this.noiseThrough("lowpass", 1800, 0.6, t, 0.6);
+    f.frequency.setValueAtTime(1800, t);
+    f.frequency.exponentialRampToValueAtTime(350, t + 0.45);
+    this.env(g, t, 0.01, 0.04, 0.4, level);
+  }
+
+  private tick(at: number, freq: number, level: number) {
+    const { g } = this.noiseThrough("highpass", freq, 0.7, at, 0.05);
+    this.env(g, at, 0.002, 0.005, 0.03, level);
+  }
+
   private stopHum(t: number) {
     if (!this.hum) return;
     const { osc, gain } = this.hum;

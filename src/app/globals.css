@@ -133,6 +133,28 @@ body {
   color: #f4f1ea;
 }
 
+/* "Without Lighthouse" story on the sign-in harbor: the panel text steps aside while it plays */
+.story-fade {
+  transition: opacity 0.9s ease;
+}
+html[data-story] .story-fade {
+  opacity: 0;
+}
+.story-caption {
+  animation: story-in 1.1s ease both;
+}
+@keyframes story-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-caption {
+    animation: none;
+  }
+}
+
 .gradient-border {
   position: relative;
   background: var(--color-surface);

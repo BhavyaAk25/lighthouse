@@ -780,7 +780,7 @@ export default function LighthouseScene({ className }: { className?: string }) {
         cue("relight", r >= 2.45, () => {
           state.on = true;
           state.target = 1;
-          state.ignite = 0;
+          state.ignite = 1; // fade up smoothly; the double flash reads as a glitch here
           audio.lamp(true);
         });
         publish("restore", -1);
@@ -804,7 +804,8 @@ export default function LighthouseScene({ className }: { className?: string }) {
       }
       // the lighthouse goes down into the sea (and comes back up)
       const sinkY = -13.5 * Math.pow(sv.sink, 1.5);
-      const quake = sv.sink > 0.01 && sv.sink < 0.99 ? 0.03 : 0;
+      const sinking = sv.mode === "wreck" && sv.sink > 0.01 && sv.sink < 0.99;
+      const quake = sinking ? 0.03 : 0;
       lh.group.position.set(LH_POS.x + (Math.random() - 0.5) * quake, sinkY, LH_POS.z + (Math.random() - 0.5) * quake);
       lh.group.rotation.z = 0.12 * sv.sink;
       lampWorld.set(lampHome.x, lampHome.y + sinkY, lampHome.z);
@@ -813,7 +814,7 @@ export default function LighthouseScene({ className }: { className?: string }) {
       hemi.intensity = 0.8 * (1 - 0.4 * sv.fogK);
       moonLight.intensity = 0.9 * (1 - 0.45 * sv.fogK);
       fill.intensity = 0.55 * (1 - 0.45 * sv.fogK);
-      for (const b of boats) b.g.visible = sv.fogK < 0.8;
+      for (const b of boats) b.g.visible = sv.mode === "restore" ? sv.fogK < 0.25 : sv.fogK < 0.8;
 
       // light state: ignite with a short double flash, then settle
       state.value += (state.target - state.value) * (1 - Math.exp(-dt * (state.on ? 2.2 : 3.5)));
@@ -871,7 +872,7 @@ export default function LighthouseScene({ className }: { className?: string }) {
 
       // gentle parallax
       const ck = sv.camK;
-      const shake = wreck.shake + (sv.sink > 0.01 && sv.sink < 0.99 ? 0.07 : 0);
+      const shake = sv.mode === "restore" ? 0 : wreck.shake + (sinking ? 0.07 : 0);
       camera.position.set(
         camBase.x + pointer.x * 0.9 * (1 - ck) - 0.6 * ck + (Math.random() - 0.5) * shake,
         camBase.y - pointer.y * 0.35 * (1 - ck) + Math.sin(t * 0.4) * 0.05 - 0.6 * ck + (Math.random() - 0.5) * shake,

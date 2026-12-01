@@ -313,10 +313,10 @@ export class Wreck {
       iceMat.opacity = smooth(T.shipIn - 0.5, T.shipIn + 3, s);
       this.ice.position.y = this.ICE.y + W(this.ICE.x, this.ICE.z, time) * 0.25;
     } else {
-      iceMat.opacity = Math.min(iceMat.opacity, 1 - smooth(0, 2.4, restoring));
-      this.ice.position.y -= dt * 1.2;
+      // Stays solid and sinks below the surface (fading it showed through the water).
+      this.ice.position.y -= dt * (1.5 + restoring * 2.5);
     }
-    this.ice.visible = iceMat.opacity > 0.01;
+    this.ice.visible = iceMat.opacity > 0.01 && this.ice.position.y > this.ICE.y - 9;
     iceMat.transparent = iceMat.opacity < 0.999;
     iceMat.depthWrite = !iceMat.transparent;
 
